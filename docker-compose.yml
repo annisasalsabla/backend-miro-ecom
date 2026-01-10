@@ -1,8 +1,211 @@
-version: '3.9'
+version: "3.9"
+
 services:
+  # =========================================
+  # 1. DATABASE: MYSQL (Product Service)
+  # =========================================
+  product-db:
+    image: mysql:8.0
+    container_name: product-db
+    restart: always
+    env_file:
+      - .env
+    environment:
+      MYSQL_ROOT_PASSWORD: ${PRODUCT_DB_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${PRODUCT_DB_NAME}
+      MYSQL_USER: ${PRODUCT_DB_USER}
+      MYSQL_PASSWORD: ${PRODUCT_DB_PASSWORD}
+    volumes:
+      - product-db-data:/var/lib/mysql
+    ports:
+      - "3307:3306"
+    networks:
+      - ecommerce-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # =========================================
+  # 2. GUI: PHPMYADMIN (MySQL)
+  # =========================================
+  phpmyadmin:
+    image: phpmyadmin/phpmyadmin:latest
+    container_name: pma
+    restart: always
+    environment:
+      PMA_HOST: product-db
+      PMA_PORT: 3306
+    ports:
+      - "8082:80"
+    networks:
+      - ecommerce-network
+    depends_on:
+      product-db:
+        condition: service_healthy
+
+  # =========================================
+  # 3. DATABASE: MONGODB (Review Service)
+  # =========================================
+  review-db:
+    image: mongo:6
+    container_name: review-db
+    restart: always
+    env_file:
+      - .env
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+      MONGO_INITDB_DATABASE: ${MONGO_DB_NAME}
+    volumes:
+      - review-db-data:/data/db
+    ports:
+      - "${MONGO_PORT}:27017"
+    networks:
+      - ecommerce-network
+    healthcheck:
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/admin --quiet
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # =========================================
+  # 4. GUI: MONGO EXPRESS
+  # =========================================
+  mongo-express:
+    image: mongo-express:latest
+    container_name: mongo-express
+    restart: always
+    ports:
+      - "${MONGO_EXPRESS_PORT}:8081"
+    environment:
+      ME_CONFIG_MONGODB_ADMINUSERNAME: ${MONGO_INITDB_ROOT_USERNAME}
+      ME_CONFIG_MONGODB_ADMINPASSWORD: ${MONGO_INITDB_ROOT_PASSWORD}
+      ME_CONFIG_MONGODB_SERVER: review-db
+      ME_CONFIG_MONGODB_PORT: 27017
+      ME_CONFIG_MONGODB_AUTH_DATABASE: admin
+      ME_CONFIG_BASICAUTH_USERNAME: admin
+      ME_CONFIG_BASICAUTH_PASSWORD: pass
+    networks:
+      - ecommerce-network
+    depends_on:
+      review-db:
+        condition: service_healthy
+
+  # =========================================
+  # 5. APP: PRODUCT SERVICE (Node.js)
+  # =========================================
   product-service:
     build: ./product-services
-    ports:
-      - "3000:3000"
-    container_name: product-services
+    container_name: product-service
     restart: always
+    env_file:
+      - .env
+    environment:
+      DB_HOST: product-db
+      DB_USER: ${PRODUCT_DB_USER}
+      DB_PASS: ${PRODUCT_DB_PASSWORD}
+      DB_NAME: ${PRODUCT_DB_NAME}
+      DB_PORT: 3306
+    ports:
+      - "${PRODUCT_SERVICE_PORT}:3000"
+    networks:
+      - ecommerce-network
+    depends_on:
+      product-db:
+        condition: service_healthy
+
+  # =========================================
+  # 6. APP: REVIEW SERVICE (Python)
+  # =========================================
+  review-service:
+    build: ./review-services
+    container_name: review-service
+    restart: always
+    env_file:
+      - .env
+    environment:
+      MONGO_URI: mongodb://${MONGO_INITDB_ROOT_USERNAME}:${MONGO_INITDB_ROOT_PASSWORD}@review-db:27017/${MONGO_DB_NAME}?authSource=admin
+    ports:
+      - "5002:5000"
+    networks:
+      - ecommerce-network
+    depends_on:
+      review-db:
+        condition: service_healthy
+
+  # =========================================
+  # 7. APP: CART SERVICE (PHP)
+  # =========================================
+  cart-service:
+    build: ./cart-services
+    container_name: cart-service
+    restart: always
+    volumes:
+      - ./cart-services:/var/www/html
+    ports:
+      - "8001:8000"
+    networks:
+      - ecommerce-network
+    depends_on:
+      product-db:
+        condition: service_healthy
+
+  # =========================================
+  # 8. DATABASE: POSTGRESQL (User Service)
+  # =========================================
+  user-db:
+    image: postgres:15-alpine
+    container_name: user-db
+    restart: always
+    environment:
+      POSTGRES_USER: user
+      POSTGRES_PASSWORD: pass
+      POSTGRES_DB: userdb
+    volumes:
+      - user-db-data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - ecommerce-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U user -d userdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # =========================================
+  # 9. APP: USER SERVICE (Node.js)
+  # =========================================
+  user-service:
+    build: ./user-services
+    container_name: user-service
+    restart: always
+    ports:
+      - "3001:3000"
+    environment:
+      DB_HOST: user-db
+      DB_USER: user
+      DB_PASSWORD: pass
+      DB_NAME: userdb
+      DB_PORT: 5432
+      PORT: 3000
+    networks:
+      - ecommerce-network
+    depends_on:
+      user-db:
+        condition: service_healthy
+
+# =========================================
+# NETWORK & VOLUMES
+# =========================================
+networks:
+  ecommerce-network:
+    driver: bridge
+
+volumes:
+  product-db-data:
+  review-db-data:
+  user-db-data:
